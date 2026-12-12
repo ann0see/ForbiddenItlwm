@@ -98,8 +98,13 @@ What each one does:
 | `itlwm_lqmint=N` | Posts a link-quality update only when the signal moves by 3 dB or more, or after N seconds (1 to 60). By default it's every 2 s plus every 8th beacon, which makes macOS announce a signal change about 1.7 times a second. macOS takes the link's signal only from these updates, so check that `printf 'show State:/Network/Interface/en0/LinkQuality\n' \| scutil` (your Wi-Fi interface) stays at 100 and that iMessage works. `ItlwmLqmMinIntervalSec` and `ItlwmWCLLqmSuppressed` show the setting and the updates held back (#64) |
 | `-itllog` | From 0.6.0: keeps the driver's own log and publishes it as `ITLAWDLLog`, so a failed wake or a firmware restart can be read back afterwards. It's hex: `ioreg -l -w0 \| grep '"ITLAWDLLog"' \| sed 's/.*<//; s/>.*//' \| xxd -r -p`. **It can hold network names and addresses**: check it before posting. While it is set, any app on this Mac can read the log. From 0.6.0-beta.1 the driver no longer writes network names or EAPOL handshakes into it, and Wi-Fi addresses (MAC, BSSID) appear only as their last two bytes. Turn it off once you have what you need |
 | `-itlawdlsamples` | Publishes raw frame samples in the I/O Registry for debugging. **They can hold device names and addresses.** Never share them publicly, and don't leave the flag on |
-| `-itlawdlrangingprobe` | Auto Unlock experiment only (#85). Advertises Apple Watch unlock in capability byte 7 and forces the AWDL bit, then counts every RANGING call in `ItlwmRangingProbe`/`ItlwmRangingProbeLast` without reading any payload. Still returns unsupported. **Off by default; advertising the byte may enable other Continuity paths.** Turn it off again after the test |
-| `itlawdlrangingcaps=N` | Capability byte 7 mask used by the probe above, decimal 0–255. Default 132 (`0x84`), the value the non-WCL path reports |
+| `-itlawdlrangingprobe` | Auto Unlock experiment only (#85). Advertises Apple Watch unlock in capability byte 7 and forces the AWDL bit. Counts every RANGING call in `ItlwmRangingProbe`/`ItlwmRangingProbeLast`, acknowledges `RANGING_ENABLE`/`START`/`AUTHENTICATE` and posts synthetic ranging notifications on `awdl0` and publishes probe counters (`emitAuth`/`emitResult`/`coexprot`). **Off by default; advertising the byte may enable other Continuity paths.** Turn it off again after the test |
+| `itlawdlrangingcaps=N` | Capability byte 7 mask used by the probe above, decimal 0–255. Default 132, the value the non-WCL path reports |
+| `itlwrangingprobe.emit=N` | Probe only: 0 disables synthetic event emission (defaults to 1). The SET virtuals are still counted and acknowledged |
+| `itlwrangingprobe.emitiface=N` | Probe only: 1 posts synthetic notifications on `awdl0` (default), 0 on the station interface |
+| `itlwrangingprobe.samplecount=N` | Probe only: number of samples in the synthetic notification, 0–8 (default 1) |
+| `itlwrangingprobe.hasamples=N` | Probe only: sample-valid flag in the synthetic notification, 0–255 (default 1) |
+| `itlwrangingprobe.distance=N` | Probe only: numeric distance field for the synthetic notification (default 0) |
 
 ### Setting your country (`itlwm_cc`)
 

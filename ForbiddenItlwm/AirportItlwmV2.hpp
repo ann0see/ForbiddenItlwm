@@ -87,6 +87,9 @@ public:
     bool serviceAWDLTransmit();
     unsigned queuedAWDLTransmit();
     unsigned heldShortAWDLTransmit();
+    // Used by the opt-in probe to post synthetic notifications.
+    // Returns null when awdl0 is not present.
+    IO80211VirtualInterface *probeAWDLInterface() const { return fAWDLInterface; }
     virtual bool init(OSDictionary *properties) override;
     virtual void free() override;
     virtual IOService* probe(IOService* provider, SInt32* score) override;

@@ -1,16 +1,16 @@
 //
 //  RangingProbe.hpp
-//  Observation hook for Apple Watch Auto Unlock ranging requests.
+//  Probe hook for Apple Watch Auto Unlock ranging requests (issue #85).
 //
 //  The probe is off by default. It is enabled either by the boot argument
 //  -itlawdlrangingprobe or by ITLRangingProbeEnabled in the IOKit personality
 //  (tools/build.py --probe). All state lives in AirportItlwmV2.cpp so every
 //  translation unit shares one set of counters.
 //
-//  No request payload is ever read: only selector integers (command numbers
-//  and request values) are recorded. The apple80211_ranging_* structs are
-//  only forward-declared in Apple's headers, so dereferencing one here would
-//  risk a kernel panic on an unknown layout.
+//  When enabled, the ranging virtuals acknowledge ENABLE/START/AUTHENTICATE
+//  and may emit synthetic ranging notifications with benign fields so a
+//  tester can observe whether macOS proceeds. Request fields are copied
+//  byte-wise.
 //
 
 #ifndef RangingProbe_hpp
@@ -34,6 +34,9 @@ enum Site {
     kDispatchIoctl,
     kDispatchSkywalk1,
     kDispatchSkywalk2,
+    kEmitAuth,             // synthetic authentication notification posted
+    kEmitResult,           // synthetic measurement notification posted
+    kCoexProtection,       // awdl0 P2P_COEX_PROTECTION acked
     kSiteCount
 };
 
@@ -51,6 +54,14 @@ void note(Site site);
 // selector, the matching command counter. cmd/request are integers supplied
 // by the caller; data is not touched.
 void noteRequest(Site site, unsigned cmd, unsigned request);
+
+// Probe responses for the three SET virtuals. They return kIOReturnSuccess
+// (and emit synthetic notifications where useful) only when the probe is
+// enabled; otherwise they are exact no-ops returning kIOReturnUnsupported.
+// Payloads are copied byte-wise, never dereferenced as a typed struct.
+IOReturn handleEnable(IOService *controller, const void *data);
+IOReturn handleStart(IOService *controller, const void *data);
+IOReturn handleAuthenticate(IOService *controller, const void *data);
 
 } // namespace RangingProbe
 

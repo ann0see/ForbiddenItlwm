@@ -91,7 +91,7 @@ __attribute__((visibility("hidden"))) int _kext_apple_cc=__APPLE_CC__;
         # tester can run the probe without changing boot-args and rebooting.
         personality=p['IOKitPersonalities']['NetworkController']
         personality['ITLRangingProbeEnabled']=1
-        personality['ITLRangingCapsMask']=132   # 0x84, same as the non-WCL path
+        personality['ITLRangingCapsMask']=132   # same as the non-WCL path
     def sub(v):
         if isinstance(v,dict):return {k:sub(x) for k,x in v.items()}
         if isinstance(v,str):

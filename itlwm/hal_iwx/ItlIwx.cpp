@@ -19742,6 +19742,44 @@ awdlCoexPickOwn(struct iwx_softc *sc, uint8_t *width)
         *width = IWX_PHY_VHT_CHANNEL_MODE20;
         return 6;
     }
+    // 2.4 GHz-dominant plan (#85): when macOS's AWDL plan puts a majority of its AWDL slots on one 2.4 GHz
+    // channel, the session's peer lives there — e.g. an Apple Watch, which announces only on ch6. The
+    // listener's home channel must be that channel. Otherwise the 5 GHz secondary-master follow below (and
+    // the 149 fallback) keep the listener off 2.4 GHz, a 2.4 GHz-only peer is never heard, and the session
+    // times out. macOS fills the plan (AWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE) with the peer's channel, so a
+    // 2.4-heavy plan is the signal; the over-the-air peer sequence cannot be used here, because a listener
+    // that is not yet on the peer's band never hears it. Mirrors the -itlawdlsameband early return above:
+    // 20 MHz, set directly (tryChannel/awdlCoexWidthFor are 5 GHz width logic and reject 2.4 GHz).
+    {
+        uint8_t plan[16];
+        const uint32_t before = itlAWDLPlanVersion;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        memcpy(plan, itlAWDLPlanChannels, sizeof(plan));
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (before && !(before & 1) && before == itlAWDLPlanVersion) {
+            unsigned awdlSlots = 0, bestCount = 0, bestCh = 0;
+            for (unsigned n = 0; n < 16; ++n) {
+                if ((n & 7) >= 6)
+                    continue;                       // slots 6, 7, 14, 15 are the phone's Wi-Fi, not AWDL
+                ++awdlSlots;
+                const unsigned c = plan[n];
+                if (c < 1 || c > 14)
+                    continue;                       // not 2.4 GHz
+                unsigned count = 0;
+                for (unsigned m = 0; m < 16; ++m)
+                    count += (m & 7) < 6 && plan[m] == c;
+                if (count > bestCount) {
+                    bestCount = count;
+                    bestCh = c;
+                }
+            }
+            // One 2.4 GHz channel must hold a strict majority of the AWDL slots, and be usable.
+            if (bestCh && awdlSlots && bestCount * 2 > awdlSlots && usable(bestCh)) {
+                *width = IWX_PHY_VHT_CHANNEL_MODE20;
+                return int(bestCh);
+            }
+        }
+    }
     uint8_t overlap = 0;
     auto tryChannel = [&](unsigned c, bool allow20, uint8_t *w) -> bool {
         return awdlCoexWidthFor(sc, c, allow20, w, &overlap);

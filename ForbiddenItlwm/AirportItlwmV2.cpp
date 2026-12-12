@@ -338,9 +338,24 @@ IOCommandGate *_fCommandGate;
 namespace RangingProbe {
 static IOService *sOwner = nullptr;
 static bool sEnabled = false;
-static uint32_t sCapsMask = 0x84;
+static uint32_t sCapsMask = 132;
 static volatile SInt32 sCounts[kSiteCount] = {};
 static char sLast[128] = "none";
+// Knobs for the opt-in synthetic probe payload. They let a tester vary the
+// generated notification without rebuilding the kext.
+static bool sEmitEnabled = true;
+static bool sEmitOnAWDL = true;    // false = station interface (A/B lever)
+static uint8_t sSampleCount = 1;
+static uint8_t sHasSamples = 1;
+static uint32_t sDistanceBits = 0;
+
+static uint32_t readU32(const void *base, size_t offset)
+{
+    uint32_t value = 0;
+    if (base)
+        memcpy(&value, static_cast<const uint8_t *>(base) + offset, sizeof(value));
+    return value;
+}
 
 static void publish()
 {
@@ -349,13 +364,16 @@ static void publish()
     char snapshot[320];
     snprintf(snapshot, sizeof(snapshot),
              "enable=%d start=%d auth=%d caps=%d getEnable=%d getStart=%d getCaps=%d "
-             "setEnable=%d setStart=%d setAuth=%d ioctl=%d sky1=%d sky2=%d",
+             "setEnable=%d setStart=%d setAuth=%d ioctl=%d sky1=%d sky2=%d "
+             "emit84=%d emit85=%d coexprot=%d",
              int(sCounts[kCmdEnable]), int(sCounts[kCmdStart]),
              int(sCounts[kCmdAuthenticate]), int(sCounts[kCmdCaps]),
              int(sCounts[kGetEnable]), int(sCounts[kGetStart]), int(sCounts[kGetCaps]),
              int(sCounts[kSetEnable]), int(sCounts[kSetStart]), int(sCounts[kSetAuthenticate]),
              int(sCounts[kDispatchIoctl]), int(sCounts[kDispatchSkywalk1]),
-             int(sCounts[kDispatchSkywalk2]));
+             int(sCounts[kDispatchSkywalk2]),
+             int(sCounts[kEmitAuth]), int(sCounts[kEmitResult]),
+             int(sCounts[kCoexProtection]));
     sOwner->setProperty("ItlwmRangingProbe", snapshot);
     sOwner->setProperty("ItlwmRangingProbeLast", sLast);
 }
@@ -377,6 +395,19 @@ void init(IOService *owner)
     OSNumber *maskNumber = OSDynamicCast(OSNumber, owner->getProperty("ITLRangingCapsMask"));
     if (maskNumber && maskNumber->unsigned64BitValue() <= 255)
         sCapsMask = static_cast<uint32_t>(maskNumber->unsigned64BitValue());
+    // Knobs for the opt-in synthetic probe payload.
+    if (PE_parse_boot_argn("itlwrangingprobe.emit", &value, sizeof(value)))
+        sEmitEnabled = value != 0;
+    if (PE_parse_boot_argn("itlwrangingprobe.emitiface", &value, sizeof(value)))
+        sEmitOnAWDL = value != 0;
+    if (PE_parse_boot_argn("itlwrangingprobe.samplecount", &value, sizeof(value)) &&
+        value >= 0 && value <= 8)
+        sSampleCount = static_cast<uint8_t>(value);
+    if (PE_parse_boot_argn("itlwrangingprobe.hasamples", &value, sizeof(value)) &&
+        value >= 0 && value <= 255)
+        sHasSamples = static_cast<uint8_t>(value);
+    if (PE_parse_boot_argn("itlwrangingprobe.distance", &value, sizeof(value)))
+        sDistanceBits = static_cast<uint32_t>(value);
     if (!wanted)
         return;
     sOwner = owner;
@@ -414,6 +445,97 @@ void noteRequest(Site site, unsigned cmd, unsigned request)
     if (!ml_at_interrupt_context())
         snprintf(sLast, sizeof(sLast), "%s cmd %u request %u", name, cmd, request);
     publish();
+}
+
+// Post on awdl0, not the station interface. Synchronous delivery.
+static void postProbeMessage(IOService *controller, unsigned message, void *payload, unsigned long length)
+{
+    auto *owner = OSDynamicCast(AirportItlwm, controller);
+    if (!owner)
+        return;
+    IO80211VirtualInterface *awdl = owner->probeAWDLInterface();
+#ifdef AIRPORT_WCL
+    IO80211SkywalkInterface *target = sEmitOnAWDL
+        ? static_cast<IO80211SkywalkInterface *>(awdl)
+        : static_cast<IO80211SkywalkInterface *>(owner->fNetIf);
+    if (!target)
+        return;
+    owner->postMessage(target, message, payload, length, true);
+#else
+    if (!sEmitOnAWDL) {
+        if (owner->fNetIf)
+            owner->fNetIf->postMessage(message, payload, length, true);
+        return;
+    }
+    if (!awdl)
+        return;
+    awdl->postMessage(message, payload, length);
+#endif
+}
+
+// Build a benign synthetic measurement payload for the opt-in probe. Only
+// the fields controlled by the knobs above are touched; everything else is
+// zero.
+static size_t buildMeasurement(uint8_t *out, size_t capacity)
+{
+    if (capacity < 448)
+        return 0;
+    bzero(out, 448);
+    constexpr size_t kDistanceField = 428;
+    constexpr size_t kValidFlagField = 434;
+    constexpr size_t kSampleCountField = 435;
+    uint32_t distance = sDistanceBits;
+    memcpy(out + kDistanceField, &distance, sizeof(distance));
+    out[kValidFlagField] = sHasSamples;
+    out[kSampleCountField] = sSampleCount;
+    return 448;
+}
+
+IOReturn handleEnable(IOService *controller, const void *data)
+{
+    if (!sEnabled)
+        return kIOReturnUnsupported;
+    uint32_t enable = readU32(data, 4);
+    snprintf(sLast, sizeof(sLast), "enable=%u", enable);
+    note(kSetEnable);
+    return kIOReturnSuccess;
+}
+
+IOReturn handleStart(IOService *controller, const void *data)
+{
+    if (!sEnabled)
+        return kIOReturnUnsupported;
+    uint32_t start = readU32(data, 4);
+    uint32_t required = readU32(data, 20);
+    snprintf(sLast, sizeof(sLast), "start=%u required=%u", start, required);
+    note(kSetStart);
+    if (start != 0 && sEmitEnabled) {
+        uint8_t payload[448];
+        size_t length = buildMeasurement(payload, sizeof(payload));
+        OSIncrementAtomic(&sCounts[kEmitResult]);
+        postProbeMessage(controller, 85, payload, length);
+        publish();
+    }
+    return kIOReturnSuccess;
+}
+
+IOReturn handleAuthenticate(IOService *controller, const void *data)
+{
+    if (!sEnabled)
+        return kIOReturnUnsupported;
+    uint32_t role = readU32(data, 4);
+    snprintf(sLast, sizeof(sLast), "authRole=%u", role);
+    note(kSetAuthenticate);
+    if (role == 4 && sEmitEnabled) {
+        // Benign synthetic authentication notification: no peer identity is
+        // used and every status field stays zero.
+        uint8_t payload[20] = {};
+        payload[0] = 1;
+        OSIncrementAtomic(&sCounts[kEmitAuth]);
+        postProbeMessage(controller, 84, payload, sizeof(payload));
+        publish();
+    }
+    return kIOReturnSuccess;
 }
 } // namespace RangingProbe
 
@@ -694,6 +816,15 @@ IOReturn ItlAWDLInterface::setMacAddress(ether_addr &address)
     return kIOReturnSuccess;
 }
 #endif
+
+// Probe only: acknowledge this set without reading the payload.
+IOReturn ItlAWDLInterface::setP2P_COEX_PROTECTION(apple80211_p2p_coex_protection *)
+{
+    if (!RangingProbe::enabled())
+        return unsupported("setP2P_COEX_PROTECTION");
+    RangingProbe::note(RangingProbe::kCoexProtection);
+    return kIOReturnSuccess;
+}
 
 IOReturn ItlAWDLInterface::getAWDL_AF_TX_MODE(apple80211_awdl_af_tx_mode *data)
 {
@@ -3886,7 +4017,7 @@ getCARD_CAPABILITIES(OSObject *object,
     // Tahoe wifip2pd checks raw capability byte 4, bit 0 before requesting
     // an AWDL interface (25G241, 0x1000483b5). Expose it only for bring-up.
     if (awdlInterfaceTest) {
-        cd->capabilities[4] |= 0x01;
+        cd->capabilities[4] |= 1;
         // Native configureValidAWDLChannels tests capability byte 3 bit 5
         // (25G241, 0xffffff80021cab1e). Report physical supported bands from
         // the HAL channel table; this does not promise concurrent operation
@@ -3903,11 +4034,11 @@ getCARD_CAPABILITIES(OSObject *object,
             cd->capabilities[3] |= 0x20;
     }
     // Optional Apple Watch Auto Unlock probe (#85). The non-WCL path reports
-    // byte 7 = 0x84; the WCL path never did. Off by default: advertising this
+    // byte 7 = 132; the WCL path never did. Off by default: advertising this
     // byte can make macOS enable other Continuity paths we haven't tested.
     if (RangingProbe::enabled()) {
         cd->capabilities[7] |= static_cast<uint8_t>(RangingProbe::capsMask());
-        cd->capabilities[4] |= 0x01;  // ranging needs the AWDL peer interface
+        cd->capabilities[4] |= 1;  // ranging needs the AWDL peer interface
     }
     cd->capabilities[2] = (1 << (APPLE80211_CAP_WME - 16)) |
         (1 << (APPLE80211_CAP_SHORT_GI_40MHZ - 16)) |
@@ -3934,7 +4065,7 @@ getCARD_CAPABILITIES(OSObject *object,
     *(uint16_t *)&cd->capabilities[8] = 0x201;
 
     if (awdlInterfaceTest) {
-        cd->capabilities[4] |= 0x01;
+        cd->capabilities[4] |= 1;
     }
 //
 //    cd->capabilities[2] |= 0x10;

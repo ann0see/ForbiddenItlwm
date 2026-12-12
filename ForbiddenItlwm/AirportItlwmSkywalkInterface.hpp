@@ -374,14 +374,14 @@ public:
     virtual IOReturn setPRIVATE_MAC(apple80211_private_mac_data *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
     virtual IOReturn setRESET_CHIP(apple80211_reset_command *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
     virtual IOReturn setCRASH(apple80211_crash_command *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
-    virtual IOReturn setRANGING_ENABLE(apple80211_ranging_enable_request_t *) AIRPORT_SKYWALK_OVERRIDE {
-        RangingProbe::note(RangingProbe::kSetEnable); return kIOReturnUnsupported;
+    virtual IOReturn setRANGING_ENABLE(apple80211_ranging_enable_request_t *data) AIRPORT_SKYWALK_OVERRIDE {
+        return RangingProbe::handleEnable(instance, data);
     }
-    virtual IOReturn setRANGING_START(apple80211_ranging_start_request_t *) AIRPORT_SKYWALK_OVERRIDE {
-        RangingProbe::note(RangingProbe::kSetStart); return kIOReturnUnsupported;
+    virtual IOReturn setRANGING_START(apple80211_ranging_start_request_t *data) AIRPORT_SKYWALK_OVERRIDE {
+        return RangingProbe::handleStart(instance, data);
     }
-    virtual IOReturn setRANGING_AUTHENTICATE(apple80211_ranging_authenticate_request_t *) AIRPORT_SKYWALK_OVERRIDE {
-        RangingProbe::note(RangingProbe::kSetAuthenticate); return kIOReturnUnsupported;
+    virtual IOReturn setRANGING_AUTHENTICATE(apple80211_ranging_authenticate_request_t *data) AIRPORT_SKYWALK_OVERRIDE {
+        return RangingProbe::handleAuthenticate(instance, data);
     }
     virtual IOReturn setTKO_PARAMS(apple80211_tko_params *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
     virtual IOReturn setBTCOEX_PROFILE(apple80211_btcoex_profile *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
